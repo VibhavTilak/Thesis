@@ -9,24 +9,27 @@ library(htmlwidgets)
 # READ DATA
 # =========================================
 
-df <- read.csv(
-  "Vibhav_thesis_acoustics_Map.csv",
+df_filter <- read.csv(
+  "Vibhav_thesis_acoustics - BCFU_MLcat.csv",
   stringsAsFactors = FALSE
 )
 
-# Clean column names
+#filter and clean
+df = data.frame(df_filter$ML.Catalog.Number, df_filter$Latitude, df_filter$Longitude)
+colnames(df) <- c("ML.Catalog.Number", "Latitude", "Longitude" )
 colnames(df) <- trimws(colnames(df))
+head(df)
 
 # =========================================
 # EXTRACT LATITUDE / LONGITUDE
 # =========================================
 
-df$lat <- as.numeric(
-  trimws(sub(",.*", "", df$LatLon))
+df$Latitude <- as.numeric(
+  trimws(sub(",.*", "", df$Latitude))
 )
 
-df$lon <- as.numeric(
-  trimws(sub(".*,", "", df$LatLon))
+df$Longitude <- as.numeric(
+  trimws(sub(".*,", "", df$Longitude))
 )
 
 # =========================================
@@ -63,27 +66,27 @@ goa_lower <- goa_gap - buffer_deg
 
 # PALGHAT
 palghat_above_zone <- sum(
-  df$lat > palghat_gap &
-    df$lat <= palghat_upper,
+  df$Latitude > palghat_gap &
+    df$Latitude <= palghat_upper,
   na.rm = TRUE
 )
 
 palghat_below_zone <- sum(
-  df$lat < palghat_gap &
-    df$lat >= palghat_lower,
+  df$Latitude < palghat_gap &
+    df$Latitude >= palghat_lower,
   na.rm = TRUE
 )
 
 # GOA
 goa_above_zone <- sum(
-  df$lat > goa_gap &
-    df$lat <= goa_upper,
+  df$Latitude > goa_gap &
+    df$Latitude <= goa_upper,
   na.rm = TRUE
 )
 
 goa_below_zone <- sum(
-  df$lat < goa_gap &
-    df$lat >= goa_lower,
+  df$Latitude < goa_gap &
+    df$Latitude >= goa_lower,
   na.rm = TRUE
 )
 
@@ -92,25 +95,25 @@ goa_below_zone <- sum(
 # =========================================
 
 # PALGHAT
-palghat_above_catalogues <- df$MLcatalogue[
-  df$lat > palghat_gap &
-    df$lat <= palghat_upper
+palghat_above_catalogues <- df$ML.Catalog.Number[
+  df$Latitude > palghat_gap &
+    df$Latitude <= palghat_upper
 ]
 
-palghat_below_catalogues <- df$MLcatalogue[
-  df$lat < palghat_gap &
-    df$lat >= palghat_lower
+palghat_below_catalogues <- df$ML.Catalog.Number[
+  df$Latitude < palghat_gap &
+    df$Latitude >= palghat_lower
 ]
 
 # GOA
-goa_above_catalogues <- df$MLcatalogue[
-  df$lat > goa_gap &
-    df$lat <= goa_upper
+goa_above_catalogues <- df$ML.Catalog.Number[
+  df$Latitude > goa_gap &
+    df$Latitude <= goa_upper
 ]
 
-goa_below_catalogues <- df$MLcatalogue[
-  df$lat < goa_gap &
-    df$lat >= goa_lower
+goa_below_catalogues <- df$ML.Catalog.Number[
+  df$Latitude < goa_gap &
+    df$Latitude >= goa_lower
 ]
 
 # =========================================
@@ -247,12 +250,12 @@ annotate(
 geom_point(
   data = df,
   aes(
-    x = lon,
-    y = lat,
+    x = Longitude,
+    y = Latitude ,
     text = paste(
-      "ML Catalogue:", MLcatalogue,
-      "<br>Lat:", round(lat, 4),
-      "<br>Lon:", round(lon, 4)
+      "ML Catalogue:", ML.Catalog.Number,
+      "<br>Lat:", round(Latitude , 4),
+      "<br>Lon:", round(Longitude, 4)
     )
   ),
   color = "black",
@@ -281,7 +284,7 @@ geom_hline(
   theme_minimal() +
   
   labs(
-    title = "ML Catalogue Locations",
+    title = "BCFU - MLcatalogue loations",
     x = "Longitude",
     y = "Latitude"
   )
@@ -330,4 +333,3 @@ htmlwidgets::saveWidget(
 
 # Show plot
 interactive_plot
-
