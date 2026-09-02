@@ -1,393 +1,1559 @@
-# ==========================================================
-# PALGHAT GAP ACOUSTIC DIFFERENTIATION ANALYSIS
-# PDI (Phenotypic Differentiation Index) FRAMEWORK
-# v3 — FINAL (note-level unit, fixed master variable list)
-#
-# UNIT OF ANALYSIS: note/motif pooled at population level.
-# Individual identity is not used — the population's full
-# acoustic cloud (all notes from all birds in a region) is
-# the comparison unit, following Freeman & Montgomery (2017).
-# Notes from the same bird are correlated but this is the
-# standard approach in bioacoustic population comparisons;
-# acknowledged as a limitation in methods.
-#
-# LOCKED-IN DECISIONS (see PDI_full_derivation.md):
-#   - Fixed master variable list, built once across all
-#     species/levels pooled (Part 1C, CORR_CUTOFF = 0.9)
-#   - Full-dimensional PERMANOVA on z-scored variables is
-#     the PRIMARY inferential statistic (Part 1D.7) —
-#     PCA is NOT in the inferential path
-#   - NMDS is PRIMARY visualization (on same distance
-#     matrix as PERMANOVA)
-#   - PCA is SECONDARY visualization only
-#   - Both plots saved as .png
-# ==========================================================
+# =============================================================================
+# ACOUSTIC DIVERGENCE ANALYSIS
+# PAM (Gower distance) + MDS + Δp
+# =============================================================================
 
 library(tidyverse)
-library(vegan)
-library(caret)
-library(ggplot2)
+library(cluster)
+library(coin)
+library(nortest)
+library(PCAmixdata)
+library(janitor)
 
-# ==========================================================
-# PLOT CONFIG — edit these three lines only
-# ==========================================================
-PLOT_WIDTH  <- 10     # inches
-PLOT_HEIGHT <- 5.63     # inches
-PLOT_DPI    <- 900
-NMDS_TRYMAX <- 100     # random starts for metaMDS
+# =============================================================================
+# NOTE-LEVEL ACOUSTIC FEATURES
+# =============================================================================
+# These are the possible acoustic variables in the new note-level files.
+# If a feature is missing from a particular CSV, it is simply ignored.
+# Metadata/grouping columns are not included.
 
-# ==========================================================
-# ANALYSIS CONFIG
-# ==========================================================
-CORR_CUTOFF <- 0.9
-N_BOOT      <- 500
-
-file_registry <- tribble(
-  ~species, ~level,        ~filepath,
-  "BCFU",   "Note level",  "Vibhav_thesis_acoustics - BCFU_notelvl.csv",
-  "BCFU",   "Motif level", "Vibhav_thesis_acoustics - BCFU_motiflvl.csv",
-  "MLFB",   "Note level",  "Vibhav_thesis_acoustics - MLFB_notelvl.csv",
-  "MLFB",   "Motif level", "Vibhav_thesis_acoustics - MLFB_motiflvl.csv",
-  "PUSB",   "Note level",  "Vibhav_thesis_acoustics - PUSB_notelvl.csv",
-  "PUSB",   "Motif level", "Vibhav_thesis_acoustics - PUSB_motiflvl.csv",
-  "NIWP",   "Note level",  "Vibhav_thesis_acoustics - NIWP_notelvl.csv",
-  "NIWP",   "Motif level", "Vibhav_thesis_acoustics - NIWP_motiflvl.csv",
-  "MLTR", "Note level",  "Vibhav_thesis_acoustics - MLTR_notelvl.csv"
+feature_cols <- c(
+  "BW 50% (Hz)",
+  "BW 90% (Hz)",
+  "Center Freq (Hz)",
+  "Center Time Rel.",
+  "Delta Freq (Hz)",
+  "Delta Time (s)",
+  "Dur 90% (s)",
+  "Freq 25% (Hz)",
+  "Freq 5% (Hz)",
+  "Freq 75% (Hz)",
+  "Freq 95% (Hz)",
+  "High Freq (Hz)",
+  "Inband Power (dB FS)",
+  "Low Freq (Hz)",
+  "Max Freq (Hz)",
+  "Peak Freq (Hz)",
+  "Peak Freq Contour (Hz)",
+  "Peak Power Density (dB FS/Hz)",
+  "Time 25% Rel.",
+  "Time 5% Rel.",
+  "Time 75% Rel.",
+  "Time 95% Rel.",
+  "Dur 50% (s)",
+  "Internote distance (s)",
+  "notes/mili-sec in a bout",
+  "Notes/sec"
 )
 
-DROP_COLS <- c(
-  "Selection", "View", "Channel",
-  "Begin File", "Begin Path",
-  "Begin Time (s)", "End Time (s)",
-  "Center Time Rel.", "Center Time (s)",
-  "LABEL", "Peak Freq Contour (Hz)",
-  "PFC Slope (Hz/ms)"
-)
+# =============================================================================
+# PARSE SPECIES + LEVEL FROM FILENAME
+# =============================================================================
 
-# ==========================================================
-# STEP A — LOAD + BASIC CLEAN
-# Unit = note/motif row directly (no individual aggregation)
-# ==========================================================
-
-load_and_clean <- function(filepath, species_name, level_name) {
+parse_species_level <- function(filepath) {
+  fname <- basename(filepath)
   
-  dat <- read.csv(filepath, check.names = FALSE)
-  dat <- dat %>% filter(`SNR NIST Quick (dB)` >= 10)
-  
-  drop_present <- intersect(DROP_COLS, colnames(dat))
-  
-  metadata <- data.frame(
-    Region  = dat$Region,
-    Species = species_name,
-    Level   = level_name
-  )
-  
-  acoustic <- dat %>%
-    select(-all_of(drop_present), -Region)
-  
-  keep <- complete.cases(acoustic)
-  acoustic  <- acoustic[keep, ]
-  metadata  <- metadata[keep, , drop = FALSE]
-  
-  acoustic <- acoustic %>% mutate(across(everything(), as.numeric))
-  
-  zero_var <- apply(acoustic, 2, var, na.rm = TRUE) == 0
-  if (any(zero_var)) acoustic <- acoustic[, !zero_var]
-  
-  list(acoustic = acoustic, metadata = metadata)
-}
-
-# ==========================================================
-# PASS 1 — MASTER VARIABLE LIST
-# Built ONCE, globally, pooled across all species/levels
-# (z-scored within each species before pooling so no one
-#  species' raw scale dominates the correlation structure)
-# ==========================================================
-
-cat("\n", rep("=", 60), "\n")
-cat("PASS 1 — BUILDING MASTER VARIABLE LIST\n")
-cat(rep("=", 60), "\n")
-
-raw_loaded <- vector("list", nrow(file_registry))
-for (i in seq_len(nrow(file_registry))) {
-  raw_loaded[[i]] <- load_and_clean(
-    file_registry$filepath[i],
-    file_registry$species[i],
-    file_registry$level[i]
-  )
-}
-
-common_cols <- Reduce(intersect, lapply(raw_loaded, function(x) colnames(x$acoustic)))
-cat("\nColumns common to ALL files:", length(common_cols), "\n")
-
-zscored_list <- lapply(raw_loaded, function(x) {
-  scale(x$acoustic[, common_cols, drop = FALSE])
-})
-pooled_z <- do.call(rbind, zscored_list)
-
-cat("Pooled matrix:", nrow(pooled_z), "rows x", ncol(pooled_z), "columns\n")
-
-cor_mat_global  <- cor(pooled_z, use = "complete.obs")
-high_cor_global <- findCorrelation(cor_mat_global, cutoff = CORR_CUTOFF)
-
-if (length(high_cor_global) > 0) {
-  cat("\nVariables REMOVED globally (r >", CORR_CUTOFF, "):\n")
-  cat(colnames(pooled_z)[high_cor_global], "\n")
-  master_vars <- colnames(pooled_z)[-high_cor_global]
-} else {
-  master_vars <- colnames(pooled_z)
-}
-
-cat("\n=== MASTER VARIABLE LIST (", length(master_vars), "variables) ===\n")
-cat(master_vars, "\n")
-writeLines(master_vars, "master_variable_list.txt")
-cat("Saved: master_variable_list.txt\n")
-
-# ==========================================================
-# PASS 2 — PER SPECIES x LEVEL
-# Primary: full-dimensional PERMANOVA on z-scored variables
-# Primary viz: NMDS on the same distance matrix
-# Secondary viz: PCA (for supplementary reference)
-# ==========================================================
-
-run_analysis <- function(loaded_obj, species_name, level_name, master_vars) {
-  
-  cat("\n", rep("=", 60), "\n")
-  cat("SPECIES:", species_name, "| LEVEL:", level_name, "\n")
-  cat(rep("=", 60), "\n")
-  
-  acoustic <- loaded_obj$acoustic[,
-                                  intersect(master_vars, colnames(loaded_obj$acoustic)), drop = FALSE]
-  metadata <- loaded_obj$metadata
-  
-  cat("Variables used (master list):", ncol(acoustic), "\n")
-  cat("N notes:", nrow(acoustic), "\n")
-  cat("Region distribution:\n")
-  print(table(metadata$Region))
-  
-  # --------------------------------------------------------
-  # Z-SCORE within this species/level on the FIXED variable set
-  # --------------------------------------------------------
-  
-  X    <- scale(acoustic)
-  X_df <- as.data.frame(X)
-  
-  # --------------------------------------------------------
-  # PRIMARY INFERENTIAL STATISTIC:
-  # Full-dimensional PERMANOVA on z-scored variables
-  # (no PCA reduction — Part 1D.7 of derivation doc)
-  # --------------------------------------------------------
-  
-  full_df <- cbind(metadata, X_df)
-  
-  perm <- adonis2(
-    X_df ~ Region,
-    data         = full_df,
-    method       = "euclidean",
-    permutations = 999
-  )
-  
-  cat("\nPERMANOVA (full-dimensional):\n")
-  print(perm)
-  
-  PDI  <- perm$R2[1]
-  pval <- perm$`Pr(>F)`[1]
-  
-  cat("\nPDI =", round(PDI, 4), "| p =", round(pval, 4), "\n")
-  
-  # --------------------------------------------------------
-  # DISPERSION
-  # --------------------------------------------------------
-  
-  dist_mat  <- dist(X_df, method = "euclidean")
-  bd        <- betadisper(dist_mat, metadata$Region)
-  disp_test <- permutest(bd, permutations = 999)
-  disp      <- tapply(bd$distances, metadata$Region, mean)
-  
-  npg_disp   <- as.numeric(disp["NPG"])
-  spg_disp   <- as.numeric(disp["SPG"])
-  disp_ratio <- npg_disp / spg_disp
-  disp_pval  <- as.numeric(disp_test$tab$`Pr(>F)`[1])
-  
-  cat("\nMean distance to centroid — NPG:", round(npg_disp, 4),
-      "| SPG:", round(spg_disp, 4), "\n")
-  cat("Dispersion ratio (NPG/SPG):", round(disp_ratio, 4),
-      "| p:", round(disp_pval, 4), "\n")
-  
-  # --------------------------------------------------------
-  # BOOTSTRAP CI ON PDI
-  # Resamples NOTE ROWS within each region (correct unit
-  # since we're back to note-level population comparisons)
-  # --------------------------------------------------------
-  
-  boot_pdi <- numeric(N_BOOT)
-  for (b in seq_len(N_BOOT)) {
-    boot_idx <- unlist(lapply(
-      split(seq_len(nrow(full_df)), full_df$Region),
-      function(idx) sample(idx, length(idx), replace = TRUE)
-    ))
-    boot_data <- full_df[boot_idx, ]
-    boot_resp <- boot_data[, colnames(X_df), drop = FALSE]
-    boot_perm <- tryCatch(
-      adonis2(boot_resp ~ Region, data = boot_data,
-              method = "euclidean", permutations = 0),
-      error = function(e) NULL
+  m <- regmatches(
+    fname,
+    regexec(
+      "- ([A-Za-z0-9]+)_(motif|note|call)lvl(?:_PG)?\\.csv$",
+      fname
     )
-    boot_pdi[b] <- if (!is.null(boot_perm)) boot_perm$R2[1] else NA
+  )[[1]]
+  
+  if(length(m) == 3) {
+    list(
+      species = m[2],
+      level = m[3],
+      label = paste0(m[2], "-", m[3])
+    )
+  } else {
+    warning(
+      "Could not parse species/level from: ",
+      fname
+    )
+    list(
+      species = NA_character_,
+      level = NA_character_,
+      label = tools::file_path_sans_ext(fname)
+    )
+  }
+}
+
+# =============================================================================
+# ANDERSON-DARLING NORMALITY
+# =============================================================================
+
+ad_fun <- function(x) {
+  x <- x[is.finite(x)]
+  
+  if(length(x) < 8)
+    return(tibble(statistic=NA_real_,p_value=NA_real_))
+  
+  if(length(unique(x)) < 2)
+    return(tibble(statistic=NA_real_,p_value=NA_real_))
+  
+  res <- tryCatch(
+    nortest::ad.test(x),
+    error=function(e) NULL
+  )
+  
+  if(is.null(res)) {
+    tibble(statistic=NA_real_,p_value=NA_real_)
+  } else {
+    tibble(
+      statistic=unname(res$statistic),
+      p_value=res$p.value
+    )
+  }
+}
+
+# =============================================================================
+# CONVERT VARIABLE TO PERCENTILES
+# =============================================================================
+
+to_percentile <- function(x) {
+  out <- rep(NA_real_,length(x))
+  ok <- is.finite(x)
+  
+  if(sum(ok)<2 || dplyr::n_distinct(x[ok])<2)
+    return(out)
+  
+  f <- stats::ecdf(x[ok])
+  out[ok] <- f(x[ok])
+  out
+}
+
+# =============================================================================
+# DELTA-P
+# =============================================================================
+
+delta_p_calc <- function(dat,
+                         group_col="group",
+                         feature_cols,
+                         lev1="NPG",
+                         lev2="SPG") {
+  
+  dat_pct <- dat %>%
+    filter(.data[[group_col]] %in% c(lev1,lev2)) %>%
+    mutate(across(all_of(feature_cols),to_percentile))
+  
+  med <- dat_pct %>%
+    group_by(.data[[group_col]]) %>%
+    summarise(
+      across(all_of(feature_cols),~median(.x,na.rm=TRUE)),
+      .groups="drop"
+    )
+  
+  if(!all(c(lev1,lev2) %in% med[[group_col]]))
+    return(list(
+      delta_p=NA_real_,
+      medians=med,
+      percentile_data=dat_pct,
+      features_used=character(0)
+    ))
+  
+  v1 <- med %>%
+    filter(.data[[group_col]]==lev1) %>%
+    select(all_of(feature_cols)) %>%
+    unlist(use.names=FALSE)
+  
+  v2 <- med %>%
+    filter(.data[[group_col]]==lev2) %>%
+    select(all_of(feature_cols)) %>%
+    unlist(use.names=FALSE)
+  
+  keep <- is.finite(v1) & is.finite(v2)
+  
+  if(!any(keep))
+    return(list(
+      delta_p=NA_real_,
+      medians=med,
+      percentile_data=dat_pct,
+      features_used=character(0)
+    ))
+  
+  dp <- sqrt(sum((v1[keep]-v2[keep])^2))
+  
+  list(
+    delta_p=dp,
+    medians=med,
+    percentile_data=dat_pct,
+    features_used=feature_cols[keep]
+  )
+}
+
+# =============================================================================
+# DELTA-P BOOTSTRAP
+# =============================================================================
+
+delta_bootstrap <- function(dat,
+                            group_col="group",
+                            feature_cols,
+                            lev1="NPG",
+                            lev2="SPG",
+                            B=1000,
+                            seed=123) {
+  
+  set.seed(seed)
+  
+  d <- dat %>%
+    filter(.data[[group_col]] %in% c(lev1,lev2))
+  
+  n1 <- sum(d[[group_col]]==lev1,na.rm=TRUE)
+  n2 <- sum(d[[group_col]]==lev2,na.rm=TRUE)
+  
+  if(n1<2 || n2<2)
+    return(tibble(rep=integer(),delta_p=numeric()))
+  
+  reps <- replicate(B,{
+    
+    b1 <- d %>%
+      filter(.data[[group_col]]==lev1) %>%
+      slice_sample(n=n1,replace=TRUE)
+    
+    b2 <- d %>%
+      filter(.data[[group_col]]==lev2) %>%
+      slice_sample(n=n2,replace=TRUE)
+    
+    delta_p_calc(
+      bind_rows(b1,b2),
+      group_col=group_col,
+      feature_cols=feature_cols,
+      lev1=lev1,
+      lev2=lev2
+    )$delta_p
+  })
+  
+  tibble(
+    rep=seq_along(reps),
+    delta_p=as.numeric(reps)
+  )
+}
+
+# =============================================================================
+# GOWER + PAM + MDS + TESTS + Δp
+# =============================================================================
+
+run_song_analysis <- function(input_file,
+                              outdir,
+                              group_col="Region",
+                              groups_keep=c("NPG","SPG"),
+                              feature_cols,
+                              plot_label=outdir,
+                              seed=123,
+                              B_coin=10000,
+                              B_boot=1000) {
+  
+  dir.create(
+    outdir,
+    showWarnings=FALSE,
+    recursive=TRUE
+  )
+  
+  set.seed(seed)
+  
+  df <- readr::read_csv(
+    input_file,
+    show_col_types=FALSE,
+    trim_ws=TRUE
+  )
+  
+  # ---------------------------------------------------------------------------
+  # Check Region
+  # ---------------------------------------------------------------------------
+  
+  if(!group_col %in% names(df)) {
+    warning(
+      "Region column missing in ",
+      basename(input_file)
+    )
+    return(NULL)
   }
   
-  pdi_ci <- quantile(boot_pdi, c(0.025, 0.975), na.rm = TRUE)
-  cat("\nBootstrap 95% CI on PDI: [",
-      round(pdi_ci[1], 4), ",", round(pdi_ci[2], 4), "]\n")
+  df[[group_col]] <- trimws(as.character(df[[group_col]]))
   
-  # shared subtitle text used on BOTH plots
-  subtitle_text <- paste0(
-    "PDI = ", round(PDI, 3),
-    "  |  p = ", round(pval, 3),
-    "  |  n notes NPG/SPG = ",
-    sum(metadata$Region == "NPG"), "/",
-    sum(metadata$Region == "SPG")
+  # ---------------------------------------------------------------------------
+  # Check that NPG and SPG are present
+  # ---------------------------------------------------------------------------
+  
+  if(!all(groups_keep %in% unique(df[[group_col]]))) {
+    warning(
+      "NPG or SPG missing in ",
+      basename(input_file),
+      ". Found: ",
+      paste(unique(df[[group_col]]),collapse=", ")
+    )
+    return(NULL)
+  }
+  
+  # ---------------------------------------------------------------------------
+  # Automatically keep only columns that exist in this file
+  # ---------------------------------------------------------------------------
+  
+  available_features <- intersect(
+    feature_cols,
+    names(df)
   )
   
-  # --------------------------------------------------------
-  # PRIMARY VISUALIZATION — NMDS
-  # Run on the SAME distance matrix used for PERMANOVA
-  # --------------------------------------------------------
-  
-  nmds_stress <- NA
-  nmds_fit <- tryCatch(
-    metaMDS(dist_mat, k = 2, trymax = NMDS_TRYMAX, trace = FALSE),
-    error = function(e) NULL
+  missing_features <- setdiff(
+    feature_cols,
+    names(df)
   )
   
-  if (!is.null(nmds_fit)) {
-    nmds_stress <- round(nmds_fit$stress, 4)
-    cat("\nNMDS stress:", nmds_stress, "\n")
+  # Save feature availability.
+  write_csv(
+    tibble(
+      feature=feature_cols,
+      available=feature_cols %in% names(df)
+    ),
+    file.path(outdir,"feature_availability.csv")
+  )
+  
+  if(length(available_features)==0) {
+    warning(
+      "No acoustic features found in ",
+      basename(input_file)
+    )
+    return(NULL)
+  }
+  
+  # ---------------------------------------------------------------------------
+  # Convert acoustic variables to numeric
+  # ---------------------------------------------------------------------------
+  
+  df <- df %>%
+    mutate(
+      across(
+        all_of(available_features),
+        ~suppressWarnings(as.numeric(.x))
+      )
+    )
+  
+  # ---------------------------------------------------------------------------
+  # Remove features with no useful variation
+  # ---------------------------------------------------------------------------
+  
+  usable_features <- available_features[
+    sapply(
+      df[available_features],
+      function(x) {
+        x <- x[is.finite(x)]
+        length(x)>=2 &&
+          dplyr::n_distinct(x)>=2
+      }
+    )
+  ]
+  
+  write_csv(
+    tibble(
+      feature=feature_cols,
+      present=feature_cols %in% names(df),
+      used=feature_cols %in% usable_features
+    ),
+    file.path(outdir,"feature_use.csv")
+  )
+  
+  if(length(usable_features)==0) {
+    warning(
+      "No usable acoustic features in ",
+      basename(input_file)
+    )
+    return(NULL)
+  }
+  
+  # ---------------------------------------------------------------------------
+  # Create unique observation IDs
+  # ---------------------------------------------------------------------------
+  
+  if("Begin File" %in% names(df)) {
     
-    nmds_df <- data.frame(
-      NMDS1  = nmds_fit$points[, 1],
-      NMDS2  = nmds_fit$points[, 2],
-      Region = metadata$Region
+    ids <- paste0(
+      make_clean_names(
+        as.character(df[["Begin File"]])
+      ),
+      "_",
+      seq_len(nrow(df))
     )
     
-    p_nmds <- ggplot(nmds_df, aes(NMDS1, NMDS2, colour = Region)) +
-      geom_point(alpha = 0.55, size = 1.8) +
-      stat_ellipse(linewidth = 1, level = 0.95) +
-      annotate("text", x = Inf, y = -Inf,
-               label = paste0("Stress = ", nmds_stress),
-               hjust = 1.1, vjust = -0.5, size = 3,
-               colour = "grey40") +
-      labs(
-        title    = paste0(species_name, " | ", level_name,
-                          "  [PRIMARY — NMDS]"),
-        subtitle = subtitle_text,
-        x = "NMDS1", y = "NMDS2"
-      ) +
-      scale_colour_manual(
-        values = c("NPG" = "#1D9E75", "SPG" = "#D85A30")
-      ) +
-      theme_classic() +
-      theme(plot.subtitle = element_text(size = 8.5, colour = "grey40"))
+  } else if("Begin.File" %in% names(df)) {
     
-    fname_nmds <- paste0(species_name, "_",
-                         gsub(" ", "_", level_name), "_NMDS.png")
-    ggsave(fname_nmds, p_nmds,
-           width = PLOT_WIDTH, height = PLOT_HEIGHT,
-           dpi = PLOT_DPI, units = "in")
-    cat("NMDS plot saved:", fname_nmds, "\n")
+    ids <- paste0(
+      make_clean_names(
+        as.character(df[["Begin.File"]])
+      ),
+      "_",
+      seq_len(nrow(df))
+    )
     
   } else {
-    cat("\nNMDS failed to converge — skipping NMDS plot.\n")
+    
+    ids <- paste0(
+      "obs_",
+      seq_len(nrow(df))
+    )
   }
   
-  # --------------------------------------------------------
-  # SECONDARY VISUALIZATION — PCA
-  # Purely for reference; has NO influence on PDI
-  # --------------------------------------------------------
+  df$analysis_id <- ids
   
-  pca    <- prcomp(X, scale. = FALSE)
-  var_p1 <- round(pca$sdev[1]^2 / sum(pca$sdev^2) * 100, 1)
-  var_p2 <- round(pca$sdev[2]^2 / sum(pca$sdev^2) * 100, 1)
+  # ---------------------------------------------------------------------------
+  # Remove rows with no usable acoustic data at all
+  # ---------------------------------------------------------------------------
   
-  pca_df <- data.frame(
-    PC1    = pca$x[, 1],
-    PC2    = pca$x[, 2],
-    Region = metadata$Region
+  keep_rows <- apply(
+    df[,usable_features,drop=FALSE],
+    1,
+    function(x) any(is.finite(x))
   )
   
-  p_pca <- ggplot(pca_df, aes(PC1, PC2, colour = Region)) +
-    geom_point(alpha = 0.55, size = 1.8) +
-    stat_ellipse(linewidth = 1, level = 0.95) +
+  df <- df[keep_rows,,drop=FALSE]
+  
+  # ---------------------------------------------------------------------------
+  # Sample size
+  # ---------------------------------------------------------------------------
+  
+  n_npg <- sum(df[[group_col]]=="NPG",na.rm=TRUE)
+  n_spg <- sum(df[[group_col]]=="SPG",na.rm=TRUE)
+  
+  if(n_npg<2 || n_spg<2) {
+    warning(
+      "Too few observations in ",
+      basename(input_file)
+    )
+    return(NULL)
+  }
+  
+  # ---------------------------------------------------------------------------
+  # Save NA report
+  # ---------------------------------------------------------------------------
+  
+  na_counts <- sapply(
+    df[usable_features],
+    function(x) sum(is.na(x))
+  )
+  
+  write_csv(
+    tibble(
+      feature=names(na_counts),
+      n_na=as.integer(na_counts),
+      n_non_na=nrow(df)-as.integer(na_counts)
+    ),
+    file.path(outdir,"na_report.csv")
+  )
+  
+  # ---------------------------------------------------------------------------
+  # Normality summary
+  # ---------------------------------------------------------------------------
+  
+  normality_results <- df %>%
+    pivot_longer(
+      cols=all_of(usable_features),
+      names_to="feature",
+      values_to="value"
+    ) %>%
+    group_by(.data[[group_col]],feature) %>%
+    summarise(
+      n=sum(is.finite(value)),
+      mean=mean(value,na.rm=TRUE),
+      sd=sd(value,na.rm=TRUE),
+      skewness={
+        x <- value[is.finite(value)]
+        if(length(x)<2 || sd(x)==0) NA_real_
+        else mean(((x-mean(x))/sd(x))^3)
+      },
+      kurtosis={
+        x <- value[is.finite(value)]
+        if(length(x)<2 || sd(x)==0) NA_real_
+        else mean(((x-mean(x))/sd(x))^4)-3
+      },
+      ad_stat=ad_fun(value)$statistic,
+      ad_p=ad_fun(value)$p_value,
+      .groups="drop"
+    )
+  
+  write_csv(
+    normality_results,
+    file.path(outdir,"normality_ad_summary.csv")
+  )
+  
+  # ===========================================================================
+  # GOWER DISTANCE
+  # ===========================================================================
+  
+  gower_input <- df %>%
+    select(all_of(usable_features))
+  
+  gower_dist <- cluster::daisy(
+    gower_input,
+    metric="gower"
+  )
+  
+  D <- as.matrix(gower_dist)
+  
+  rownames(D) <- df$analysis_id
+  colnames(D) <- df$analysis_id
+  
+  # ===========================================================================
+  # PAIRWISE DISTANCES
+  # ===========================================================================
+  
+  idx <- which(
+    upper.tri(D),
+    arr.ind=TRUE
+  )
+  
+  g1 <- df[[group_col]][idx[,1]]
+  g2 <- df[[group_col]][idx[,2]]
+  
+  comp <- case_when(
+    g1==groups_keep[1] & g2==groups_keep[1] ~ "Within_NPG",
+    g1==groups_keep[2] & g2==groups_keep[2] ~ "Within_SPG",
+    g1!=g2 ~ "Between",
+    TRUE ~ NA_character_
+  )
+  
+  pairwise_tbl <- tibble(
+    obs_i=rownames(D)[idx[,1]],
+    obs_j=rownames(D)[idx[,2]],
+    distance=D[idx],
+    comparison=factor(
+      comp,
+      levels=c(
+        "Within_NPG",
+        "Within_SPG",
+        "Between"
+      )
+    )
+  ) %>%
+    filter(is.finite(distance))
+  
+  write_csv(
+    pairwise_tbl,
+    file.path(outdir,"pairwise_distances.csv")
+  )
+  
+  # ===========================================================================
+  # GOWER SUMMARY
+  # ===========================================================================
+  
+  gower_summary <- pairwise_tbl %>%
+    group_by(comparison) %>%
+    summarise(
+      Mean_Gower=mean(distance,na.rm=TRUE),
+      Median_Gower=median(distance,na.rm=TRUE),
+      N_pairs=n(),
+      .groups="drop"
+    )
+  
+  write_csv(
+    gower_summary,
+    file.path(outdir,"gower_distance_summary.csv")
+  )
+  
+  # ===========================================================================
+  # PERMUTATION WILCOXON TESTS
+  # ===========================================================================
+  
+  test_pair <- function(a,b) {
+    
+    d <- pairwise_tbl %>%
+      filter(comparison %in% c(a,b)) %>%
+      mutate(
+        comparison=factor(
+          comparison,
+          levels=c(a,b)
+        )
+      )
+    
+    if(nrow(d)<2)
+      return(NA_real_)
+    
+    tryCatch(
+      pvalue(
+        coin::wilcox_test(
+          distance~comparison,
+          data=d,
+          distribution=coin::approximate(
+            nresample=B_coin
+          )
+        )
+      ),
+      error=function(e) NA_real_
+    )
+  }
+  
+  coin_results <- tibble(
+    comparison=c(
+      "Between vs Within_NPG",
+      "Between vs Within_SPG",
+      "Within_NPG vs Within_SPG"
+    ),
+    p_value=c(
+      test_pair(
+        "Within_NPG",
+        "Between"
+      ),
+      test_pair(
+        "Within_SPG",
+        "Between"
+      ),
+      test_pair(
+        "Within_NPG",
+        "Within_SPG"
+      )
+    )
+  ) %>%
+    mutate(
+      p_fdr=p.adjust(
+        p_value,
+        method="fdr"
+      )
+    )
+  
+  write_csv(
+    coin_results,
+    file.path(outdir,"coin_pairwise_results.csv")
+  )
+  
+  # ===========================================================================
+  # PAM CLUSTERING
+  # ===========================================================================
+  
+  max_k <- min(
+    8,
+    nrow(df)-1
+  )
+  
+  if(max_k>=2) {
+    
+    sil_table <- map_dfr(
+      2:max_k,
+      function(k) {
+        
+        fit <- tryCatch(
+          cluster::pam(
+            gower_dist,
+            k=k,
+            diss=TRUE
+          ),
+          error=function(e) NULL
+        )
+        
+        if(is.null(fit)) {
+          return(
+            tibble(
+              k=k,
+              mean_sil_width=NA_real_,
+              median_sil_width=NA_real_
+            )
+          )
+        }
+        
+        sil <- cluster::silhouette(
+          fit$clustering,
+          gower_dist
+        )
+        
+        tibble(
+          k=k,
+          mean_sil_width=mean(
+            sil[,"sil_width"],
+            na.rm=TRUE
+          ),
+          median_sil_width=median(
+            sil[,"sil_width"],
+            na.rm=TRUE
+          )
+        )
+      }
+    )
+    
+  } else {
+    
+    sil_table <- tibble(
+      k=integer(),
+      mean_sil_width=numeric(),
+      median_sil_width=numeric()
+    )
+  }
+  
+  write_csv(
+    sil_table,
+    file.path(outdir,"pam_silhouette_table.csv")
+  )
+  
+  if(
+    nrow(sil_table)>0 &&
+    any(is.finite(sil_table$mean_sil_width))
+  ) {
+    
+    best_k <- sil_table$k[
+      which.max(
+        sil_table$mean_sil_width
+      )
+    ]
+    
+  } else {
+    
+    best_k <- NA_integer_
+  }
+  
+  # ===========================================================================
+  # PAM
+  # ===========================================================================
+  
+  if(
+    is.finite(best_k) &&
+    best_k>=2 &&
+    nrow(df)>best_k
+  ) {
+    
+    pam_fit <- cluster::pam(
+      gower_dist,
+      k=best_k,
+      diss=TRUE
+    )
+    
+    df$pam_cluster <- factor(
+      pam_fit$clustering
+    )
+    
+  } else {
+    
+    df$pam_cluster <- NA
+  }
+  
+  # ===========================================================================
+  # SILHOUETTE PLOT
+  # ===========================================================================
+  
+  p_sil <- ggplot(
+    sil_table,
+    aes(
+      x=k,
+      y=mean_sil_width
+    )
+  ) +
+    geom_line() +
+    geom_point(size=2) +
+    theme_bw(base_size=12) +
     labs(
-      title    = paste0(species_name, " | ", level_name,
-                        "  [SECONDARY — PCA]"),
-      subtitle = subtitle_text,
-      x = paste0("PC1 (", var_p1, "%) — secondary plot only"),
-      y = paste0("PC2 (", var_p2, "%) — secondary plot only")
+      title=paste0(
+        plot_label,
+        " — Silhouette Width Across k"
+      ),
+      x="k",
+      y="Mean silhouette width"
+    )
+  
+  ggsave(
+    file.path(outdir,"pam_silhouette.png"),
+    p_sil,
+    width=7,
+    height=5,
+    dpi=900
+  )
+  
+  # ===========================================================================
+  # MDS
+  # ===========================================================================
+  
+  if(nrow(df)>=3) {
+    
+    mds <- tryCatch(
+      cmdscale(
+        gower_dist,
+        k=2,
+        eig=TRUE
+      ),
+      error=function(e) NULL
+    )
+    
+    if(!is.null(mds)) {
+      
+      mds_df <- tibble(
+        MDS1=mds$points[,1],
+        MDS2=mds$points[,2],
+        Region=df[[group_col]],
+        PAM=df$pam_cluster
+      )
+      
+      p_mds <- ggplot(
+        mds_df,
+        aes(
+          MDS1,
+          MDS2,
+          color=PAM,
+          shape=Region
+        )
+      ) +
+        geom_point(
+          size=2.2,
+          alpha=0.85
+        ) +
+        theme_bw(base_size=12) +
+        labs(
+          title=paste0(
+            plot_label,
+            " — PAM Clustering on Gower Distance"
+          ),
+          x="MDS1",
+          y="MDS2",
+          color="PAM cluster",
+          shape="Population"
+        )
+      
+      ggsave(
+        file.path(outdir,"pam_mds.png"),
+        p_mds,
+        width=8,
+        height=6,
+        dpi=900
+      )
+    }
+  }
+  
+  # ===========================================================================
+  # GOWER DISTANCE BOXPLOT
+  # ===========================================================================
+  
+  box_summary <- pairwise_tbl %>%
+    group_by(comparison) %>%
+    summarise(
+      med_dist=median(
+        distance,
+        na.rm=TRUE
+      ),
+      max_dist=max(
+        distance,
+        na.rm=TRUE
+      ),
+      .groups="drop"
+    )
+  
+  sig_stars <- function(p) {
+    case_when(
+      is.na(p) ~ "ns",
+      p<0.001 ~ "***",
+      p<0.01 ~ "**",
+      p<0.05 ~ "*",
+      TRUE ~ "ns"
+    )
+  }
+  
+  get_p <- function(label) {
+    coin_results$p_fdr[
+      coin_results$comparison==label
+    ]
+  }
+  
+  y_base <- max(
+    pairwise_tbl$distance,
+    na.rm=TRUE
+  )
+  
+  y_range <- y_base-min(
+    pairwise_tbl$distance,
+    na.rm=TRUE
+  )
+  
+  if(!is.finite(y_range) || y_range==0)
+    y_range <- 0.1
+  
+  bracket_specs <- tibble(
+    comparison=c(
+      "Within_NPG vs Within_SPG",
+      "Between vs Within_SPG",
+      "Between vs Within_NPG"
+    ),
+    x_start=c(1,2,1),
+    x_end=c(2,3,3),
+    tier=c(1,2,3),
+    p_fdr=c(
+      get_p("Within_NPG vs Within_SPG"),
+      get_p("Between vs Within_SPG"),
+      get_p("Between vs Within_NPG")
+    )
+  ) %>%
+    mutate(
+      label=sig_stars(p_fdr),
+      y=y_base+y_range*(0.12+0.10*(tier-1)),
+      tick_h=y_range*0.02
+    )
+  
+  box_colors <- c(
+    Within_NPG="#D9C2EC",
+    Within_SPG="#C3E8C3",
+    Between="#F2BFC0"
+  )
+  
+  p_dist <- ggplot(
+    pairwise_tbl,
+    aes(
+      x=comparison,
+      y=distance,
+      fill=comparison
+    )
+  ) +
+    geom_boxplot(
+      outlier.size=0.4,
+      alpha=0.9
     ) +
-    scale_colour_manual(
-      values = c("NPG" = "#1D9E75", "SPG" = "#D85A30")
+    geom_jitter(
+      width=0.15,
+      alpha=0.08,
+      size=0.4
     ) +
-    theme_classic() +
-    theme(plot.subtitle = element_text(size = 8.5, colour = "grey40"))
+    geom_text(
+      data=box_summary,
+      aes(
+        x=comparison,
+        y=max_dist,
+        label=sprintf("%.3f",med_dist)
+      ),
+      inherit.aes=FALSE,
+      vjust=-0.8,
+      fontface="bold",
+      size=3.8,
+      color="grey20"
+    ) +
+    geom_segment(
+      data=bracket_specs,
+      aes(
+        x=x_start,
+        xend=x_end,
+        y=y,
+        yend=y
+      ),
+      inherit.aes=FALSE,
+      linewidth=0.5
+    ) +
+    geom_segment(
+      data=bracket_specs,
+      aes(
+        x=x_start,
+        xend=x_start,
+        y=y,
+        yend=y-tick_h
+      ),
+      inherit.aes=FALSE,
+      linewidth=0.5
+    ) +
+    geom_segment(
+      data=bracket_specs,
+      aes(
+        x=x_end,
+        xend=x_end,
+        y=y,
+        yend=y-tick_h
+      ),
+      inherit.aes=FALSE,
+      linewidth=0.5
+    ) +
+    geom_text(
+      data=bracket_specs,
+      aes(
+        x=(x_start+x_end)/2,
+        y=y,
+        label=label
+      ),
+      inherit.aes=FALSE,
+      vjust=-0.4,
+      size=4.2,
+      fontface="bold"
+    ) +
+    scale_fill_manual(
+      values=box_colors
+    ) +
+    scale_y_continuous(
+      expand=expansion(
+        mult=c(0.05,0.45)
+      )
+    ) +
+    theme_bw(base_size=12) +
+    theme(
+      legend.position="none"
+    ) +
+    labs(
+      title=paste0(
+        plot_label,
+        " — Pairwise Gower Distances"
+      ),
+      x=NULL,
+      y="Distance",
+      caption="*** p<0.001   ** p<0.01   * p<0.05   ns = not significant (FDR-corrected)"
+    )
   
-  fname_pca <- paste0(species_name, "_",
-                      gsub(" ", "_", level_name), "_PCA_secondary.png")
-  ggsave(fname_pca, p_pca,
-         width = PLOT_WIDTH, height = PLOT_HEIGHT,
-         dpi = PLOT_DPI, units = "in")
-  cat("PCA plot saved:", fname_pca, "\n")
+  ggsave(
+    file.path(
+      outdir,
+      "pairwise_distance_boxplot.png"
+    ),
+    p_dist,
+    width=8,
+    height=6.5,
+    dpi=900
+  )
   
-  # --------------------------------------------------------
-  # RETURN
-  # --------------------------------------------------------
+  # ===========================================================================
+  # DELTA-P
+  # ===========================================================================
   
-  data.frame(
-    Species          = species_name,
-    Level            = level_name,
-    N_notes_NPG      = as.integer(sum(metadata$Region == "NPG")),
-    N_notes_SPG      = as.integer(sum(metadata$Region == "SPG")),
-    Variables_used   = as.integer(ncol(acoustic)),
-    PDI              = round(PDI,       4),
-    PDI_CI_low       = round(pdi_ci[1], 4),
-    PDI_CI_high      = round(pdi_ci[2], 4),
-    PDI_pvalue       = round(pval,      4),
-    NMDS_stress      = nmds_stress,
-    NPG_dispersion   = round(npg_disp,   4),
-    SPG_dispersion   = round(spg_disp,   4),
-    Dispersion_ratio = round(disp_ratio, 4),
-    Dispersion_pvalue= round(disp_pval,  4),
-    stringsAsFactors = FALSE
+  dp_result <- delta_p_calc(
+    df,
+    group_col=group_col,
+    feature_cols=usable_features,
+    lev1="NPG",
+    lev2="SPG"
+  )
+  
+  writeLines(
+    paste(
+      "Delta_p =",
+      dp_result$delta_p
+    ),
+    file.path(
+      outdir,
+      "delta_p.txt"
+    )
+  )
+  
+  # ===========================================================================
+  # DELTA-P BOOTSTRAP
+  # ===========================================================================
+  
+  dp_boot <- delta_bootstrap(
+    df,
+    group_col=group_col,
+    feature_cols=usable_features,
+    lev1="NPG",
+    lev2="SPG",
+    B=B_boot,
+    seed=seed
+  )
+  
+  write_csv(
+    dp_boot,
+    file.path(
+      outdir,
+      "delta_p_bootstrap.csv"
+    )
+  )
+  
+  # ===========================================================================
+  # DELTA-P SUMMARY
+  # ===========================================================================
+  
+  if(nrow(dp_boot)>0) {
+    
+    boot_med <- median(
+      dp_boot$delta_p,
+      na.rm=TRUE
+    )
+    
+    boot_low <- quantile(
+      dp_boot$delta_p,
+      0.025,
+      na.rm=TRUE
+    )
+    
+    boot_high <- quantile(
+      dp_boot$delta_p,
+      0.975,
+      na.rm=TRUE
+    )
+    
+  } else {
+    
+    boot_med <- NA_real_
+    boot_low <- NA_real_
+    boot_high <- NA_real_
+  }
+  
+  delta_summary <- tibble(
+    Analysis=plot_label,
+    N_NPG=n_npg,
+    N_SPG=n_spg,
+    N_Features=length(
+      usable_features
+    ),
+    Delta_p=dp_result$delta_p,
+    Bootstrap_Median=boot_med,
+    Bootstrap_Lower_95=boot_low,
+    Bootstrap_Upper_95=boot_high
+  )
+  
+  write_csv(
+    delta_summary,
+    file.path(
+      outdir,
+      "delta_p_summary.csv"
+    )
+  )
+  
+  # ===========================================================================
+  # FINAL ANALYSIS SUMMARY
+  # ===========================================================================
+  
+  analysis_summary <- tibble(
+    Analysis=plot_label,
+    N_NPG=n_npg,
+    N_SPG=n_spg,
+    Features_Available=length(
+      available_features
+    ),
+    Features_Used=length(
+      usable_features
+    ),
+    Features_Missing=length(
+      missing_features
+    ),
+    Between_Gower=ifelse(
+      any(gower_summary$comparison=="Between"),
+      gower_summary$Mean_Gower[
+        match(
+          "Between",
+          gower_summary$comparison
+        )
+      ],
+      NA_real_
+    ),
+    Delta_p=dp_result$delta_p,
+    PAM_Best_k=best_k
+  )
+  
+  write_csv(
+    analysis_summary,
+    file.path(
+      outdir,
+      "analysis_summary.csv"
+    )
+  )
+  
+  message(
+    "Done: ",
+    plot_label,
+    " | features used = ",
+    length(usable_features),
+    " | Δp = ",
+    round(dp_result$delta_p,4)
+  )
+  
+  invisible(
+    list(
+      pairwise_tbl=pairwise_tbl,
+      coin_results=coin_results,
+      gower_summary=gower_summary,
+      delta_p=dp_result$delta_p,
+      between_gower=analysis_summary$Between_Gower,
+      features_used=usable_features
+    )
   )
 }
 
-# ==========================================================
-# RUN ALL
-# ==========================================================
+# =============================================================================
+# FIND ALL NOTE-LEVEL FILES
+# =============================================================================
 
-cat("\n", rep("=", 60), "\n")
-cat("PASS 2 — PDI ANALYSIS (full-dim PERMANOVA + NMDS + PCA)\n")
-cat(rep("=", 60), "\n")
+files <- list.files(
+  pattern="^Vibhav_thesis_acoustics - .*_notelvl(?:_PG)?\\.csv$",
+  full.names=TRUE
+)
 
-all_results <- list()
-for (i in seq_len(nrow(file_registry))) {
-  all_results[[i]] <- run_analysis(
-    raw_loaded[[i]],
-    file_registry$species[i],
-    file_registry$level[i],
-    master_vars
+cat(
+  "Found",
+  length(files),
+  "note-level files:\n"
+)
+
+print(
+  basename(files)
+)
+
+# =============================================================================
+# STORAGE
+# =============================================================================
+
+results <- list()
+
+grtd_gower <- list()
+
+# =============================================================================
+# RUN ALL FILES
+# =============================================================================
+
+for(f in files) {
+  
+  parsed <- parse_species_level(f)
+  
+  species <- parsed$species
+  
+  level <- parsed$level
+  
+  message(
+    "\n==================================================="
+  )
+  
+  message(
+    "Running: ",
+    basename(f)
+  )
+  
+  message(
+    "Species: ",
+    species
+  )
+  
+  message(
+    "==================================================="
+  )
+  
+  # ===========================================================================
+  # GRTD SPECIAL CASE
+  # ===========================================================================
+  
+  if(
+    toupper(species)=="GRTD"
+  ) {
+    
+    df <- readr::read_csv(
+      f,
+      show_col_types=FALSE,
+      trim_ws=TRUE
+    )
+    
+    # -------------------------------------------------------------------------
+    # GRTD must have LABEL
+    # -------------------------------------------------------------------------
+    
+    if(!"LABEL" %in% names(df)) {
+      
+      warning(
+        "GRTD file has no LABEL column. Skipping: ",
+        basename(f)
+      )
+      
+      next
+    }
+    
+    labels <- tolower(
+      trimws(
+        as.character(
+          df$LABEL
+        )
+      )
+    )
+    
+    # -------------------------------------------------------------------------
+    # GRTD CALLS
+    # LABEL = c
+    # -------------------------------------------------------------------------
+    
+    grtd_calls <- df[
+      labels=="c",
+      ,
+      drop=FALSE
+    ]
+    
+    # -------------------------------------------------------------------------
+    # GRTD SONGS
+    # LABEL = s
+    # -------------------------------------------------------------------------
+    
+    grtd_songs <- df[
+      labels=="s",
+      ,
+      drop=FALSE
+    ]
+    
+    # -------------------------------------------------------------------------
+    # Analyse GRTD calls
+    # -------------------------------------------------------------------------
+    
+    if(nrow(grtd_calls)>=2) {
+      
+      r <- tryCatch(
+        
+        run_song_analysis(
+          input_file={
+            temp <- tempfile(
+              fileext=".csv"
+            )
+            readr::write_csv(
+              grtd_calls,
+              temp
+            )
+            temp
+          },
+          outdir="GRTD_note_call",
+          group_col="Region",
+          groups_keep=c("NPG","SPG"),
+          feature_cols=feature_cols,
+          plot_label="GRTD-Call",
+          seed=123,
+          B_coin=10000,
+          B_boot=1000
+        ),
+        
+        error=function(e) {
+          
+          warning(
+            "GRTD call analysis failed: ",
+            conditionMessage(e)
+          )
+          
+          NULL
+        }
+      )
+      
+      if(!is.null(r)) {
+        
+        results[["GRTD_note_call"]] <- r
+        
+        grtd_gower[["Call"]] <-
+          as.numeric(
+            r$between_gower
+          )
+      }
+    }
+    
+    # -------------------------------------------------------------------------
+    # Analyse GRTD songs
+    # -------------------------------------------------------------------------
+    
+    if(nrow(grtd_songs)>=2) {
+      
+      r <- tryCatch(
+        
+        run_song_analysis(
+          input_file={
+            temp <- tempfile(
+              fileext=".csv"
+            )
+            readr::write_csv(
+              grtd_songs,
+              temp
+            )
+            temp
+          },
+          outdir="GRTD_note_song",
+          group_col="Region",
+          groups_keep=c("NPG","SPG"),
+          feature_cols=feature_cols,
+          plot_label="GRTD-Song",
+          seed=123,
+          B_coin=10000,
+          B_boot=1000
+        ),
+        
+        error=function(e) {
+          
+          warning(
+            "GRTD song analysis failed: ",
+            conditionMessage(e)
+          )
+          
+          NULL
+        }
+      )
+      
+      if(!is.null(r)) {
+        
+        results[["GRTD_note_song"]] <- r
+        
+        grtd_gower[["Song"]] <-
+          as.numeric(
+            r$between_gower
+          )
+      }
+    }
+    
+    next
+  }
+  
+  # ===========================================================================
+  # ALL OTHER NOTE-LEVEL SPECIES
+  # ===========================================================================
+  
+  outdir <- paste0(
+    parsed$species,
+    "_note"
+  )
+  
+  r <- tryCatch(
+    
+    run_song_analysis(
+      input_file=f,
+      outdir=outdir,
+      group_col="Region",
+      groups_keep=c("NPG","SPG"),
+      feature_cols=feature_cols,
+      plot_label=paste0(
+        parsed$species,
+        "-note"
+      ),
+      seed=123,
+      B_coin=10000,
+      B_boot=1000
+    ),
+    
+    error=function(e) {
+      
+      warning(
+        "Analysis failed for ",
+        basename(f),
+        ": ",
+        conditionMessage(e)
+      )
+      
+      NULL
+    }
+  )
+  
+  if(!is.null(r)) {
+    
+    results[[
+      paste0(
+        parsed$species,
+        "_note"
+      )
+    ]] <- r
+  }
+}
+
+# =============================================================================
+# MASTER SUMMARY
+# =============================================================================
+
+if(length(results)>0) {
+  
+  master_summary <- map_dfr(
+    results,
+    ~.x$summary
+  )
+  
+  write_csv(
+    master_summary,
+    "ALL_NOTE_LEVEL_ANALYSIS_SUMMARY.csv"
+  )
+  
+  print(
+    master_summary
   )
 }
 
-final_results <- bind_rows(all_results)
+# =============================================================================
+# GRTD OVERALL GOWER
+# =============================================================================
+# Calls and songs were analysed separately.
+#
+# Only after getting their BETWEEN-population Gower distances do we combine
+# them.
+#
+# Overall Gower = mean(Call Gower, Song Gower)
+# =============================================================================
 
-cat("\n", rep("=", 60), "\n")
-cat("FULL RESULTS\n")
-cat(rep("=", 60), "\n")
-print(final_results, row.names = FALSE)
+if(
+  all(
+    c("Call","Song") %in%
+    names(grtd_gower)
+  )
+) {
+  
+  grtd_overall_gower <- tibble(
+    Species="GRTD",
+    Call_Gower=grtd_gower[["Call"]],
+    Song_Gower=grtd_gower[["Song"]],
+    Overall_Gower=mean(
+      c(
+        grtd_gower[["Call"]],
+        grtd_gower[["Song"]]
+      ),
+      na.rm=TRUE
+    )
+  )
+  
+  write_csv(
+    grtd_overall_gower,
+    "GRTD_OVERALL_GOWER.csv"
+  )
+  
+  print(
+    grtd_overall_gower
+  )
+}
 
-write.csv(final_results, "PDI_results_v3_FINAL.csv", row.names = FALSE)
-cat("\nSaved: PDI_results_v3_FINAL.csv\n")
-cat("All plots saved as .png at", PLOT_DPI, "dpi,",
-    PLOT_WIDTH, "x", PLOT_HEIGHT, "in\n")
-cat("NMDS = primary (_NMDS.png) | PCA = secondary (_PCA_secondary.png)\n")
+# =============================================================================
+# GRTD DELTA-P
+# =============================================================================
+# IMPORTANT:
+# Call and song Δp remain separate.
+# They are NOT averaged.
+# =============================================================================
+
+grtd_delta_p <- list()
+
+if(
+  "GRTD_note_call" %in%
+  names(results)
+) {
+  
+  grtd_delta_p[["Call"]] <- tibble(
+    Species="GRTD",
+    Type="Call",
+    Delta_p=
+      results[
+        ["GRTD_note_call"]
+      ]$delta_p
+  )
+}
+
+if(
+  "GRTD_note_song" %in%
+  names(results)
+) {
+  
+  grtd_delta_p[["Song"]] <- tibble(
+    Species="GRTD",
+    Type="Song",
+    Delta_p=
+      results[
+        ["GRTD_note_song"]
+      ]$delta_p
+  )
+}
+
+if(
+  length(grtd_delta_p)>0
+) {
+  
+  grtd_delta_p_table <- bind_rows(
+    grtd_delta_p
+  )
+  
+  write_csv(
+    grtd_delta_p_table,
+    "GRTD_DELTA_P_RESULTS.csv"
+  )
+  
+  print(
+    grtd_delta_p_table
+  )
+}
+
+# =============================================================================
+# DONE
+# =============================================================================
+
+cat(
+  "\n===================================================\n",
+  "ALL NOTE-LEVEL ANALYSES COMPLETE\n",
+  "===================================================\n",
+  "Master summary:\n",
+  "ALL_NOTE_LEVEL_ANALYSIS_SUMMARY.csv\n\n",
+  "GRTD overall Gower:\n",
+  "GRTD_OVERALL_GOWER.csv\n\n",
+  "GRTD separate Delta-p:\n",
+  "GRTD_DELTA_P_RESULTS.csv\n",
+  "===================================================\n"
+)
