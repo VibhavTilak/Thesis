@@ -1989,7 +1989,7 @@ p_nmds <- ggplot(
     type = "t",
     level = 0.80,
     linewidth = 1,
-    linetype = 2
+    linetype = 1
   ) +
   
   # Black lines between centroids
@@ -2098,6 +2098,89 @@ ggsave(
     "NMDS_Aitchison_K8_centroids.png"
   ),
   p_nmds,
+  width = 11,
+  height = 8,
+  dpi = 900
+)
+
+
+# PCA plot: points + ellipses only
+
+p_pca <- ggplot(
+  pca_scores,
+  aes(
+    x = PC1,
+    y = PC2,
+    colour = Subspecies
+  )
+) +
+  geom_point(
+    size = 3,
+    alpha = 0.65
+  ) +
+  stat_ellipse(
+    data = pca_ellipse_data,
+    aes(
+      x = PC1,
+      y = PC2,
+      colour = Subspecies,
+      group = Subspecies
+    ),
+    inherit.aes = FALSE,
+    type = "t",
+    level = 0.80,
+    linewidth = 1,
+    linetype = 1
+  ) +
+  scale_colour_manual(
+    values = pca_colours[group_order],
+    breaks = group_order
+  ) +
+  theme_classic(
+    base_size = 18
+  ) +
+  labs(
+    title = "INWE citizen science dorsal plumage - RGB chromaticity PCA",
+    subtitle = paste0(
+      "PC1 = ",
+      round(variance_explained[1], 1),
+      "%; PC2 = ",
+      round(variance_explained[2], 1),
+      "%"
+    ),
+    x = paste0(
+      "PC1"
+    ),
+    y = paste0(
+      "PC2"
+    ),
+    colour = "Subspecies"
+  ) +
+  theme(
+    plot.title = element_text(
+      face = "bold",
+      size = 22
+    ),
+    plot.subtitle = element_text(
+      size = 20
+    ),
+    axis.title = element_text(
+      face = "bold"
+    ),
+    legend.title = element_text(
+      face = "bold"
+    )
+  )
+
+print(p_pca)
+
+ggsave(
+  file.path(
+    OUTDIR,
+    "05_plots",
+    "PCA_CLR_K8_ellipses_only.png"
+  ),
+  p_pca,
   width = 11,
   height = 8,
   dpi = 900
