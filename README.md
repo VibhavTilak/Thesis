@@ -1,2 +1,5 @@
-# Thesis
-All shell scripts, R codes used will be stored here. The master copy 
+The github contains three parts:
+Acoustic Analysis
+Genomic analysis
+Plumage analysis
+
