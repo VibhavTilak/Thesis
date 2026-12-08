@@ -5,10 +5,6 @@ library(maps)
 library(plotly)
 library(htmlwidgets)
 
-# =========================================
-# READ DATA
-# =========================================
-
 df <- read.csv(
   "Genomic data - Sheet16.csv",
   stringsAsFactors = FALSE
@@ -17,18 +13,11 @@ df <- read.csv(
 # Clean column names
 colnames(df) <- trimws(colnames(df))
 
-# =========================================
-# FILTER SPECIES WITH >4 SAMPLES
-# =========================================
-
 df_filtered <- df %>%
   group_by(species_name) %>%
   filter(n() > 4) %>%
   ungroup()
 
-# =========================================
-# EXTRACT LATITUDE / LONGITUDE
-# =========================================
 
 df_filtered$lat <- as.numeric(
   trimws(sub(",.*", "", df_filtered$LatLon))
@@ -38,17 +27,9 @@ df_filtered$lon <- as.numeric(
   trimws(sub(".*,", "", df_filtered$LatLon))
 )
 
-# =========================================
-# BARRIER LATITUDES
-# =========================================
+palghat_gap <- 10.8   ### taken from Robin et al 2010, 2017.
+goa_gap     <- 15.5   ### taken from Karanth et al 2020.
 
-palghat_gap <- 10.8
-goa_gap     <- 15.5
-
-# =========================================
-# 150 km BUFFER
-# 1 degree latitude ≈ 111 km
-# =========================================
 
 buffer_deg <- 150 / 111
 
@@ -60,15 +41,9 @@ palghat_lower <- palghat_gap - buffer_deg
 goa_upper <- goa_gap + buffer_deg
 goa_lower <- goa_gap - buffer_deg
 
-# =========================================
-# SPECIES LIST
-# =========================================
 
 species_list <- unique(df_filtered$species_name)
 
-# =========================================
-# EMPTY SUMMARY TABLE
-# =========================================
 
 summary_table <- data.frame(
   Species_name = character(),
@@ -78,18 +53,11 @@ summary_table <- data.frame(
   stringsAsFactors = FALSE
 )
 
-# =========================================
-# BUILD SUMMARY TABLE FIRST
-# =========================================
 
 for (sp in species_list) {
 
   df_sp <- df_filtered %>%
     filter(species_name == sp)
-
-  # -------------------------------------
-  # COUNTS
-  # -------------------------------------
 
   # PALGHAT
   palghat_above_zone <- sum(
@@ -117,9 +85,10 @@ for (sp in species_list) {
     na.rm = TRUE
   )
 
-  # -------------------------------------
-  # RING NUMBERS
-  # -------------------------------------
+  
+
+
+
 
   # PALGHAT
   palghat_above_rings <- df_sp$ring_num[
@@ -142,10 +111,6 @@ for (sp in species_list) {
     df_sp$lat < goa_gap &
       df_sp$lat >= goa_lower
   ]
-
-  # -------------------------------------
-  # APPEND TO TABLE
-  # -------------------------------------
 
   summary_table <- rbind(
 
@@ -197,9 +162,7 @@ for (sp in species_list) {
   )
 }
 
-# =========================================
-# SAVE SUMMARY TABLE FIRST
-# =========================================
+
 
 write.csv(
   summary_table,
@@ -209,24 +172,14 @@ write.csv(
 
 print(summary_table)
 
-# =========================================
-# INDIA MAP
-# =========================================
 
 india_map <- map_data("world", region = "India")
 
-# =========================================
-# NOW CREATE INTERACTIVE PLOTS
-# =========================================
 
 for (sp in species_list) {
 
   df_sp <- df_filtered %>%
     filter(species_name == sp)
-
-  # -------------------------------------
-  # GET SPECIES-SPECIFIC SUMMARY
-  # -------------------------------------
 
   sp_summary <- summary_table %>%
     filter(Species_name == sp)
@@ -246,10 +199,6 @@ for (sp in species_list) {
       collapse = "<br><br>"
     )
   )
-
-  # =====================================
-  # PLOT
-  # =====================================
 
   p <- ggplot() +
 
@@ -325,18 +274,12 @@ for (sp in species_list) {
       y = "Latitude"
     )
 
-  # =====================================
-  # INTERACTIVE PLOT
-  # =====================================
 
   interactive_plot <- ggplotly(
     p,
     tooltip = "text"
   )
 
-  # =====================================
-  # FLOATING SUMMARY BOX
-  # =====================================
 
   interactive_plot <- interactive_plot %>%
     layout(
@@ -357,10 +300,6 @@ for (sp in species_list) {
       )
     )
 
-  # =====================================
-  # SAVE HTML
-  # =====================================
-
   htmlwidgets::saveWidget(
     interactive_plot,
     file = paste0(
@@ -371,3 +310,5 @@ for (sp in species_list) {
     selfcontained = TRUE
   )
 }
+
+echo "complete"

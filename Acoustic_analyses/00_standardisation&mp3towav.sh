@@ -1,7 +1,8 @@
 #!/bin/bash
 
+#standardises to 44.1 Khz according to the literature reviews and our lab pipeline.
 SRC="/mnt/c/Users/vibha/Downloads/ALPO"
-OUT="$SRC/DIPA_44100"
+OUT="$SRC/44100"
 FAILED="$OUT/failed_files.txt"
 
 mkdir -p "$OUT"
@@ -33,15 +34,4 @@ while IFS= read -r -d '' infile; do
 
 done
 
-echo ""
-echo "========================================"
-echo "Done!"
-echo "Output:"
-echo "$OUT"
-echo ""
-echo "Failed files:"
-if [[ -s "$FAILED" ]]; then
-    cat "$FAILED"
-else
-    echo "NONE"
-fi
+echo"complete"
