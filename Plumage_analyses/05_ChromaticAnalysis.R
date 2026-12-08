@@ -13,6 +13,7 @@
 #    common OUT_OF_PALETTE components: eight CIELAB a*b* hue sectors plus a
 #    low-chroma neutral sector. Nearest-centre Delta-a*b* is retained as well.
 # 8. Photo-level combined analyses are not inferred from unmatched photographs.
+#The only thing to note is that your muesum reference should be most robust.
 
 suppressPackageStartupMessages({
   library(data.table)
