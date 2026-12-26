@@ -1,6 +1,6 @@
 library (tidyverse)
 
-data <- read_csv("abcdefghijklmonpqrstuvwxyz.csv")
+data <- read_csv("deltapananlyes_notelvle_andRunSeperatelyFORMtif.csv")
 Species <- Species
 SPECIES <- c("BCFU", "DFB", "INSB", "INWE", "JUBA", "OHTH", "PTFB", "RFB", "RWB", "WBBFC", "YBB")
 POPULATION <- "Region"
