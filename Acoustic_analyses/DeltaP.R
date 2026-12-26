@@ -15,12 +15,13 @@ medians <- data %>% #~ introduces functons to apply to the data in sumarise func
 
 #The main idea: We find where each population's median lies in the pooled distribution of all 
 #44 populations. The result is its percentile coordinate for that acoustic variable.
+
 data$Group <- interaction(data[[Species]], data [[POPULATION]], drop = TRUE)
 populations <- split(data, data$Group)
 percentiles <- medians 
 for (v in Variables) {percentiles[[v]] <- sapply(seq_len(nrow(medians)), function(i) {   #I define two functions here, one on v in variables, and other median function
   m <- medians[[v]][i] if (is.na(m)) return(NA_real_)
-### AI USAGE FOR CHECKING; Prompt: write a ending line of function to find where the population's 
+### AI USAGE FOR CHECKING; Prompt: debug the ending line of function to find where the population's 
 ### median falls in the combined distribution of all 44 populations, with every population contributing equally.
   mean(sapply(populations, function(x) mean(x[[v]] <= m, na.rm=TRUE)), na.rm=TRUE) * 100}) }
   
@@ -35,7 +36,7 @@ population_variable_differences <- list()
 overall_population_differences <- list()
 k <- 1
 
-### AI USAGE : Prompt, How to loop the code for each variables seperately across 1. all the populations
+### AI USAGE : Prompt, ""How"" to loop the code for each variables seperately across 1. all the populations
 ### 2. Across each variable for each species. 
 ### The manually written code resumes after, ###Calculate dealtp for each acoustic variable (46th line)
 for (s in unique(data[[SPECIES]])) { for (p in population_pairs) {
