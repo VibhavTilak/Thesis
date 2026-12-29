@@ -2,7 +2,7 @@ This is the process behind my whole academic trajectory:
 
 **ACOUSTIC DATA**
 
-I have begun by analysing the simple acoustic data using a very simple code *Not AI-used code*. I simply pooled all acoustic observations and performed an NMDS analysis on them. This gives me a powerful cross-species comparison across different biogeographic barriers. I have also used a metric deltaP (Saffran et al and Lai Nai phung et al) paper. The best, shortest definition is a nonparametric measure of phenotypic differentiation that compares population medians using a joint CDF constructed across all populations.
+I have begun by analysing the simple acoustic data using a very simple code **Not AI-used code**. I simply pooled all acoustic observations and performed an NMDS analysis on them. This gives me a powerful cross-species comparison across different biogeographic barriers. I have also used a metric deltaP (Saffran et al and Lai Nai phung et al) paper. The best, shortest definition is a nonparametric measure of phenotypic differentiation that compares population medians using a joint CDF constructed across all populations.
 For each trait, it measures the difference between populations in the percentile positions of their medians within the common distribution.
 Distances across multiple traits can then be combined to quantify overall phenotypic divergence, with relatively low sensitivity to unequal sample sizes and variances. **This calculates the multivariate distances from scratch** 
 
