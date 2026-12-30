@@ -1,4 +1,4 @@
-This is the process behind my whole academic trajectory:
+This is the process behind my thesis:
 
 **ACOUSTIC DATA**
 
